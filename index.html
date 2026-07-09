@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>暗記帳</title>
+<meta name="theme-color" content="#4F46E5" />
+<link rel="manifest" href="manifest.json" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="暗記帳" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { background: #EAEEF2; }
+</style>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useMemo } = React;
+
+
+/* ---------- palette / helpers ---------- */
+const JP = '"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP","Yu Gothic",Meiryo,sans-serif';
+const MONO = '"SF Mono",ui-monospace,"Roboto Mono",monospace';
+const INK = "#16202B";
+const APP_BG = "#EAEEF2";
+const OK = "#15803D";
+const NG = "#DC2626";
+const FIRE = "#EA580C";
+const PALETTE = ["#0F766E", "#7C3AED", "#1D4ED8", "#BE123C", "#B45309", "#0891B2", "#15803D", "#DB2777", "#4F46E5", "#CA8A04"];
+
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function tint(h, a) { const [r, g, b] = hexToRgb(h); return `rgba(${r},${g},${b},${a})`; }
+function rateColor(rate) { if (rate == null) return "#9AA8B4"; if (rate >= 0.8) return OK; if (rate >= 0.5) return "#CA8A04"; return NG; }
+function fmtDate(ts) { if (!ts) return "—"; const d = new Date(ts); return (d.getMonth() + 1) + "/" + d.getDate(); }
+function dstr(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+
+function loadJSON(key, def) {
+  try { if (typeof window === "undefined" || !window.localStorage) return def; const raw = window.localStorage.getItem(key); return raw ? JSON.parse(raw) : def; }
+  catch { return def; }
+}
+function saveJSON(key, val) {
+  try { if (typeof window === "undefined" || !window.localStorage) return; window.localStorage.setItem(key, JSON.stringify(val)); } catch {}
+}
+
+/* ---------- import parser: JSON ({title,color,cats,cards}) or lines "q｜a" ---------- */
+function parseImport(text) {
+  const t = (text || "").trim();
+  if (!t) return null;
+  try {
+    const j = JSON.parse(t);
+    let title, color, cats, rawCards;
+    if (Array.isArray(j)) rawCards = j;
+    else if (j && typeof j === "object") { title = j.title; color = j.color; cats = j.cats; rawCards = j.cards; }
+    if (Array.isArray(rawCards)) {
+      const cards = rawCards
+        .filter((x) => x && (x.q || x.question) && (x.a || x.answer))
+        .map((x) => ({ q: String(x.q || x.question), a: String(x.a || x.answer), cat: x.cat }));
+      if (cards.length) {
+        let vcats;
+        if (Array.isArray(cats)) {
+          vcats = cats.filter((c) => c && c.id && c.label && c.hex).map((c) => ({ id: String(c.id), label: String(c.label), hex: String(c.hex) }));
+          if (!vcats.length) vcats = undefined;
+        }
+        return { title, color, cats: vcats, cards };
+      }
+    }
+  } catch (e) {}
+  const lines = t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const out = [];
+  for (const line of lines) {
+    const cand = ["\t", "｜", "|"].map((s) => line.indexOf(s)).filter((i) => i >= 0);
+    let sep = cand.length ? Math.min(...cand) : -1;
+    if (sep < 0) { const c = ["：", ":"].map((s) => line.indexOf(s)).filter((i) => i >= 0); if (c.length) sep = Math.min(...c); }
+    if (sep < 0) continue;
+    const q = line.slice(0, sep).trim(), a = line.slice(sep + 1).trim();
+    if (q && a) out.push({ q, a });
+  }
+  return out.length ? { cards: out } : null;
+}
+
+/* ---------- seed deck: microbiology ---------- */
+const MICRO_CATS = [
+  { id: "basic", label: "基本・染色", hex: "#0F766E" },
+  { id: "gpc", label: "G(＋)球菌", hex: "#7C3AED" },
+  { id: "media", label: "培地判定", hex: "#B45309" },
+  { id: "entero", label: "腸内細菌科", hex: "#1D4ED8" },
+  { id: "vibrio", label: "ビブリオ属", hex: "#0891B2" },
+  { id: "nf", label: "非発酵菌", hex: "#15803D" },
+  { id: "other", label: "その他・試験", hex: "#BE123C" },
+];
+const MICRO_CARDS = [
+  { no: 1, cat: "basic", q: "高圧蒸気滅菌の設定条件は？", a: "2気圧、121℃、15分" },
+  { no: 2, cat: "basic", q: "白金耳の使用用途は？", a: "検体の採取、分離培地への塗抹、液体の採取など" },
+  { no: 3, cat: "basic", q: "白金線の使用用途は？", a: "確認培地への摂取、コロニーからの釣菌など" },
+  { no: 4, cat: "basic", q: "グラム染色の染め分けの原理は？", a: "細胞壁構造（ペプチドグリカン）に関連" },
+  { no: 5, cat: "gpc", q: "Staphylococcus aureusを染色したところ、グラム陰性球菌と判定された。この判断は正しかったか？誤っている場、その原因は？", a: "誤っている（GPC）。脱色時間が長かった。" },
+  { no: 6, cat: "gpc", q: "Staphylococcus aureusの性状は？", a: "カタラーゼ（＋）、コアグラーゼ（＋）、クランピング因子（＋）、DNase（＋）、マンニット分解（＋）、レシチナーゼ反応（＋）" },
+  { no: 7, cat: "media", q: "OF培地の使用目的は？", a: "ブドウ糖を酸化的か発酵的分解かを調べる。" },
+  { no: 8, cat: "gpc", q: "Streptococcus pneumoniaeの性状は？", a: "カタラーゼ（ー）、α溶血、自己融解にてコロニー陥没、胆汁溶解（＋）、オプトヒン感性" },
+  { no: 9, cat: "gpc", q: "Streptococcus pyogenesの性状は？", a: "カタラーゼ（ー）、β溶血、バシトラシン感性、PYR（＋）" },
+  { no: 10, cat: "gpc", q: "Streptococcus agalactiaeの性状は？", a: "カタラーゼ（ー）、β溶血、馬尿酸加水分解（＋）、CAMP（＋）" },
+  { no: 11, cat: "gpc", q: "CAMP試験の原理は？", a: "S.agalactiaeが産生するCAMP因子がS.aureusが産生するβ-ヘモリジンと相乗的に作用して溶血を増強（矢じり状）。" },
+  { no: 12, cat: "gpc", q: "耐塩性のグラム陽性球菌は？", a: "Staphylococcus、Enterococcus" },
+  { no: 13, cat: "media", q: "TSI、LIM、SIM、シモンズクエン酸塩培地、VP培地の培地形状は？", a: "TSI：半斜面、シモンズ：斜面、他は半流動高層" },
+  { no: 14, cat: "media", q: "TSI培地の判定性状は？", a: "ブドウ糖、乳糖、白糖、ガス産生、硫化水素産生" },
+  { no: 15, cat: "media", q: "LIM培地の判定性状は？", a: "リジン脱炭酸、インドール、運動性" },
+  { no: 16, cat: "media", q: "SIM培地の判定性状は？", a: "IPA反応、インドール、硫化水素産生、運動性" },
+  { no: 17, cat: "media", q: "VP培地で判定できる産生物質は？", a: "アセトイン" },
+  { no: 18, cat: "entero", q: "K. pneumoniaeの性状は？", a: "乳糖（＋）、ガス（＋）、VP（＋）、インドール（ー）、硫化水素（ー）、リジン（＋）、シモンズ（＋）、IPA（－）" },
+  { no: 19, cat: "entero", q: "S. marcescensの性状は？", a: "乳糖（ー）、白糖（＋）、ガス（ｄ）、VP（＋）、インドール（ー）、硫化水素（ー）、リジン(＋)、シモンズ（＋）、DNase（＋）、IPA（－）" },
+  { no: 20, cat: "entero", q: "E. coliの性状は？", a: "乳糖（＋）、ガス（＋）、VP（ー）、インドール（＋）、硫化水素（ー）、リジン（＋）、シモンズ（ー）、IPA（－）" },
+  { no: 21, cat: "entero", q: "Salmonella spp.の性状は？", a: "乳糖（ー）、白糖（ー）、ガス（＋）、VP（ー）、インドール（ー）、硫化水素（＋）、リジン(＋)、シモンズ（＋）、IPA（－）" },
+  { no: 22, cat: "entero", q: "硫化水素産生菌は？", a: "Proteus、Citrobacter、Salmonella、Edwardsiella" },
+  { no: 23, cat: "entero", q: "トリプトファンを脱アミノ化し、インドールピルビン酸を生成する菌は？", a: "Proteus、Morganella、Providencia" },
+  { no: 24, cat: "entero", q: "腸内細菌科で運動性がないのは？", a: "Klebsiella、Shigella、Yersinia（Y.enterocoliticaは25℃で運動性あり）" },
+  { no: 25, cat: "entero", q: "食中毒疑いの患者検体に使用する培地は？", a: "TCBS、SS、CIN、DHL、スキロー、SIBなど" },
+  { no: 26, cat: "media", q: "TCBS、DHL、TSI培地に含まれる糖は？", a: "TCBS：白糖、DHL：乳糖、白糖、TSI：ブドウ糖、乳糖、白糖" },
+  { no: 27, cat: "entero", q: "腸内細菌科を5菌属あげよ", a: "Proteus、Citrobacter、Salmonella、Morganella、Providencia、Klebsiella、Shigella、Yersinia、Escherichiaなど" },
+  { no: 28, cat: "vibrio", q: "ブドウ糖発酵性グラム陰性桿菌でオキシダーゼ陽性菌を3属挙げよ。", a: "Vibrio、Aeromonas、Plesiomonas" },
+  { no: 29, cat: "entero", q: "腸内細菌科で乳糖分解菌をあ3菌種挙げよ。", a: "Klebsiella、Enterobacter、Citorobacter、E.coli、" },
+  { no: 30, cat: "entero", q: "腸内細菌科で乳糖非分解菌を5菌種挙げよ。", a: "Salmonella、Shigella、Yercinia、Serratia、Proteus、Morganella、Providencia" },
+  { no: 31, cat: "vibrio", q: "TCBS寒天培地上で黄色コロニーを呈する理由と代表的な菌種を述べよ。", a: "白糖分解による。V. cholerae、V.alginolyticus、V.fluvialis" },
+  { no: 32, cat: "vibrio", q: "TCBS寒天培地上で緑色コロニーを呈する理由と代表的な菌種を述べよ。", a: "白糖非分解による。V.parahaemolyticus、V.mimicus" },
+  { no: 33, cat: "vibrio", q: "ブドウ糖発酵性グラム陰性桿菌でDNA分解酵素を産生する菌種を2属挙げよ。", a: "Serratia、Aeromonas" },
+  { no: 34, cat: "vibrio", q: "オキシダーゼ（＋）ブドウ糖発酵性グラム陰性桿菌で０％NaClペプトン水にのみ発育する菌種は？", a: "Aeromonas、Plesiomonas" },
+  { no: 35, cat: "vibrio", q: "オキシダーゼ（＋）ブドウ糖発酵性グラム陰性桿菌で0および3％NaClペプトン水に発育する菌種は？", a: "V.cholerae、V.mimicus" },
+  { no: 36, cat: "vibrio", q: "オキシダーゼ（＋）ブドウ糖発酵性グラム陰性桿菌で3および8％NaClペプトン水に発育する菌種は？", a: "V.parahaemolyticus、V.fluvialis" },
+  { no: 37, cat: "nf", q: "ブドウ糖非発酵グラム陰性桿菌でオキシダーゼ陽性菌を述べよ。", a: "Pseudomonas属、Burkholderia cepacia、Burkholderia pseudomallei" },
+  { no: 38, cat: "nf", q: "ブドウ糖非発酵グラム陰性桿菌でオキシダーゼ陰性菌を2つ述べよ。", a: "Stenotrohomonas、Acinetobacter、Burkholderia mallei" },
+  { no: 39, cat: "nf", q: "ブドウ糖非発酵グラム陰性桿菌で運動性のない菌種を述べよ。", a: "Acinetobacter、B.mallei" },
+  { no: 40, cat: "nf", q: "Pseudomonas aeruginosaの性状を述べよ。", a: "オキシダーゼ（＋）、極単毛鞭毛、アシルアミダーゼ（＋）、ゼラチン液化（＋）、42℃発育" },
+  { no: 41, cat: "nf", q: "Pseudomonas aeruginosaの産生する色素は？", a: "ピオシアニン（緑色）、ピオベルジン（蛍光性黄色）" },
+  { no: 42, cat: "nf", q: "Pseudomonas aeruginosaの選択分離培地は？また、選択剤は？", a: "NAC寒天培地（ナリジクス酸、セトリマイド）" },
+  { no: 43, cat: "nf", q: "Pseudomonas aeruginosaの色素産生能を調べるのに使用する培地は？またそれぞれで検出できる色素は？", a: "KingA（ピオシアニン）、KingB（ピオベルジン）" },
+  { no: 44, cat: "other", q: "Legionellaの分離培地は？また、必須栄養源として含有されているものは？", a: "B-CYEα寒天培地、WYOα寒天培地L-システイン、可溶性ピロリン酸鉄" },
+  { no: 45, cat: "other", q: "Neisseria gonorrhoeaeの選択分離培地は？また選択剤は？", a: "サイアー・マーチン培地（バンコマイシン、コリスチン、ナイスタチン）" },
+  { no: 46, cat: "other", q: "Neisseria gonorrhoeaeの性状（グラム染色性、オキシダーゼ、糖分解）は？", a: "グラム陰性球菌、オキシダーゼ（＋）、ブドウ糖分解、マルトース・乳糖非分解" },
+  { no: 47, cat: "other", q: "Moraxella catarrhalisの性状（グラム染色性、オキシダーゼ、糖分解）は？", a: "グラム陰性球菌、オキシダーゼ（＋）、糖分解陰性、DNase（＋）" },
+  { no: 48, cat: "other", q: "馬尿酸塩加水分解試験で試薬は？また、陽性となる菌種は？", a: "ニンヒドリン試薬、Legionella pneumophila、Streptococcus agalactiae、Campylobacter jejuni、Listeria monocytogenes" },
+  { no: 49, cat: "other", q: "βラクタマーゼの確認で用いられる方法は？", a: "ニトロセフィン法、アシドメトリー法、ヨード法など" },
+  { no: 50, cat: "other", q: "Staphylococcus、Streptococcus pneumoniae、Streptococcus pyogenes、Corynebacterium の菌の配列は？", a: "Staphylococcus：ブドウの房状、S. pneumoniae：双球菌、S. pyogenes：連鎖球菌、Corynebacterium：柵状配列" },
+];
+const MICRO_DECK = { id: "micro", title: "微生物 前期口頭試問", color: "#0F766E", cats: MICRO_CATS, cards: MICRO_CARDS };
+
+function Ring({ rate, size }) {
+  const r = (size - 7) / 2, cx = size / 2, C = 2 * Math.PI * r, col = rateColor(rate);
+  const p = rate == null ? 0 : rate;
+  return (
+    <svg width={size} height={size} style={{ flexShrink: 0 }}>
+      <circle cx={cx} cy={cx} r={r} fill="none" stroke="#EDF0F3" strokeWidth="6" />
+      <circle cx={cx} cy={cx} r={r} fill="none" stroke={col} strokeWidth="6" strokeLinecap="round" strokeDasharray={`${C * p} ${C}`} transform={`rotate(-90 ${cx} ${cx})`} />
+      <text x="50%" y="50%" dominantBaseline="central" textAnchor="middle" fontFamily={MONO} fontSize={size * 0.27} fontWeight="800" fill={rate == null ? "#9AA8B4" : INK}>
+        {rate == null ? "—" : Math.round(rate * 100) + "%"}
+      </text>
+    </svg>
+  );
+}
+function deckStat(deck, statMap) {
+  const sm = statMap[deck.id] || {};
+  let c = 0, w = 0, last = 0;
+  deck.cards.forEach((cd) => { const e = sm[cd.no]; if (e) { c += e.c; w += e.w; if (e.t && e.t > last) last = e.t; } });
+  const att = c + w;
+  return { n: deck.cards.length, c, w, att, rate: att ? c / att : null, last };
+}
+
+function App() {
+  const [decks, setDecks] = useState([]);
+  const [stats, setStats] = useState({});
+  const [activity, setActivity] = useState({}); // { "YYYY-MM-DD": answeredCount } across all decks
+  const [loaded, setLoaded] = useState(false);
+
+  const [view, setView] = useState("home");
+  const [selectedId, setSelectedId] = useState(null);
+
+  const [deckView, setDeckView] = useState("study");
+  const [mode, setMode] = useState("seq");
+  const [activeCat, setActiveCat] = useState(null);
+  const [order, setOrder] = useState([]);
+  const [cur, setCur] = useState(0);
+  const [history, setHistory] = useState([]);
+  const [flipped, setFlipped] = useState(false);
+  const [sortMode, setSortMode] = useState("num");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [reduce, setReduce] = useState(false);
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [addTitle, setAddTitle] = useState("");
+  const [addPaste, setAddPaste] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+  const touch = useRef({ x: 0, y: 0 });
+  const suppress = useRef(false);
+  const pendingJump = useRef(null);
+
+  const today = dstr(new Date());
+
+  useEffect(() => {
+    const m = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReduce(m.matches);
+    const h = (e) => setReduce(e.matches);
+    m.addEventListener && m.addEventListener("change", h);
+    return () => m.removeEventListener && m.removeEventListener("change", h);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      let d = await loadJSON("decks_v2", null);
+      let s = await loadJSON("stats_v2", null);
+      const act = await loadJSON("activity_v1", null);
+      if (!d) { d = [MICRO_DECK]; const old = await loadJSON("microStats_v1", null); s = { micro: old || {} }; }
+      if (!s) s = {};
+      setDecks(d); setStats(s); setActivity(act || {}); setLoaded(true);
+    })();
+  }, []);
+
+  useEffect(() => { if (loaded) saveJSON("decks_v2", decks); }, [decks, loaded]);
+  useEffect(() => { if (loaded) saveJSON("stats_v2", stats); }, [stats, loaded]);
+  useEffect(() => { if (loaded) saveJSON("activity_v1", activity); }, [activity, loaded]);
+
+  const selectedDeck = decks.find((d) => d.id === selectedId) || null;
+  const dcards = selectedDeck ? selectedDeck.cards : [];
+  const smap = stats[selectedId] || {};
+  const hasCats = !!(selectedDeck && selectedDeck.cats && selectedDeck.cats.length);
+  const deckCatMap = useMemo(() => { const m = {}; (selectedDeck && selectedDeck.cats ? selectedDeck.cats : []).forEach((c) => (m[c.id] = c)); return m; }, [selectedDeck]);
+  const colorOf = (cd) => (cd && cd.cat && deckCatMap[cd.cat] ? deckCatMap[cd.cat].hex : (selectedDeck ? selectedDeck.color : "#4A5866"));
+  const labelOf = (cd) => (cd && cd.cat && deckCatMap[cd.cat] ? deckCatMap[cd.cat].label : null);
+
+  useEffect(() => {
+    if (!selectedDeck) return;
+    const cards = selectedDeck.cards;
+    const newOrder = cards.map((_, i) => i).filter((i) => !activeCat || cards[i].cat === activeCat);
+    setOrder(newOrder); setFlipped(false); setHistory([]);
+    if (pendingJump.current != null) {
+      const ci = cards.findIndex((c) => c.no === pendingJump.current);
+      const pos = newOrder.indexOf(ci); setCur(pos >= 0 ? pos : 0); pendingJump.current = null;
+    } else if (mode === "random") setCur(Math.floor(Math.random() * newOrder.length));
+    else setCur(0);
+  }, [selectedId, activeCat]);
+
+  const dur = reduce ? "0.001s" : "0.5s";
+  const total = order.length;
+  const card = dcards[order[cur]] || dcards[0] || { no: 0, q: "", a: "" };
+  const accent = colorOf(card);
+  const st = (no) => smap[no] || { c: 0, w: 0 };
+  const attempts = (no) => st(no).c + st(no).w;
+  const rateOf = (no) => (attempts(no) ? st(no).c / attempts(no) : null);
+  const pct = (r) => (r == null ? "—" : Math.round(r * 100) + "%");
+
+  const pickFrom = (pool, exclude) => {
+    const weights = pool.map((ci, pos) => {
+      if (pos === exclude && pool.length > 1) return 0;
+      const s = smap[dcards[ci].no];
+      if (!s || s.c + s.w === 0) return 3.5;
+      const rate = s.c / (s.c + s.w);
+      let w = 1 + (1 - rate) * 3; if (s.last === 0) w += 1.5; return w;
+    });
+    const totw = weights.reduce((a, b) => a + b, 0);
+    if (totw <= 0) return exclude >= 0 ? exclude : 0;
+    let r = Math.random() * totw;
+    for (let i = 0; i < weights.length; i++) { r -= weights[i]; if (r <= 0) return i; }
+    return weights.length - 1;
+  };
+  const nextRandom = () => { setHistory((h) => [...h, cur]); setFlipped(false); setCur(pickFrom(order, cur)); };
+  const prevRandom = () => { setHistory((h) => { if (!h.length) return h; const cp = [...h]; const last = cp.pop(); setCur(last); setFlipped(false); return cp; }); };
+  const go = (dir) => { if (mode === "random") { dir > 0 ? nextRandom() : prevRandom(); return; } setFlipped(false); setCur((c) => (c + dir + total) % total); };
+  const jump = (i) => { setFlipped(false); setCur(i); };
+  const setModeTo = (m) => { if (m === mode) return; setMode(m); setFlipped(false); setHistory([]); if (m === "random") setCur(pickFrom(order, order.length > 1 ? cur : -1)); };
+
+  const grade = (correct, e) => {
+    e && e.stopPropagation();
+    const no = card.no;
+    setStats((prev) => {
+      const ds = { ...(prev[selectedId] || {}) };
+      const p = ds[no] || { c: 0, w: 0 };
+      ds[no] = { c: p.c + (correct ? 1 : 0), w: p.w + (correct ? 0 : 1), last: correct ? 1 : 0, t: Date.now() };
+      return { ...prev, [selectedId]: ds };
+    });
+    setActivity((a) => ({ ...a, [today]: (a[today] || 0) + 1 }));
+    if (mode === "random") nextRandom();
+    else { setFlipped(false); setCur((c) => (c + 1 + total) % total); }
+  };
+  const resetDeck = () => { setStats((p) => ({ ...p, [selectedId]: {} })); setConfirmReset(false); };
+
+  const onTouchStart = (e) => { const t = e.touches[0]; touch.current = { x: t.clientX, y: t.clientY }; };
+  const onTouchEnd = (e) => {
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch.current.x, dy = t.clientY - touch.current.y;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { suppress.current = true; go(dx < 0 ? 1 : -1); setTimeout(() => (suppress.current = false), 350); }
+  };
+  const onCardClick = () => { if (suppress.current) return; setFlipped((f) => !f); };
+
+  const openDeck = (id) => { setSelectedId(id); setView("deck"); setDeckView("study"); setMode("seq"); setActiveCat(null); setSortMode("num"); setConfirmReset(false); setFlipped(false); setHistory([]); pendingJump.current = null; };
+  const backHome = () => { setView("home"); setSelectedId(null); };
+  const jumpToCard = (no) => { setDeckView("study"); if (activeCat === null) { const pos = order.indexOf(dcards.findIndex((c) => c.no === no)); setFlipped(false); setCur(pos >= 0 ? pos : 0); } else { pendingJump.current = no; setActiveCat(null); } };
+
+  const closeAdd = () => { setAddOpen(false); setAddTitle(""); setAddPaste(""); };
+  const createDeck = (spec) => {
+    const id = "d" + Date.now();
+    const color = spec.color && /^#[0-9a-fA-F]{6}$/.test(spec.color) ? spec.color : PALETTE[decks.length % PALETTE.length];
+    const cats = spec.cats;
+    const catIds = cats ? new Set(cats.map((c) => c.id)) : null;
+    const cards = spec.cards.map((c, i) => { const cd = { no: i + 1, q: c.q, a: c.a }; if (catIds && c.cat && catIds.has(c.cat)) cd.cat = c.cat; return cd; });
+    const title = addTitle.trim() || spec.title || "無題";
+    const deck = { id, title, color, cards };
+    if (cats) deck.cats = cats;
+    setDecks((d) => [...d, deck]);
+    setStats((s) => ({ ...s, [id]: {} }));
+    closeAdd();
+    setTimeout(() => openDeck(id), 60);
+  };
+  const onImport = () => { const spec = parseImport(addPaste); if (spec && spec.cards.length) createDeck(spec); };
+  const parsedCount = useMemo(() => { const s = parseImport(addPaste); return s ? s.cards.length : 0; }, [addPaste]);
+
+  const deleteDeck = (id) => {
+    setDecks((d) => d.filter((x) => x.id !== id));
+    setStats((s) => { const n = { ...s }; delete n[id]; return n; });
+    if (selectedId === id) backHome();
+    setConfirmDeleteId(null);
+  };
+
+  const btn = { border: "none", cursor: "pointer", fontFamily: JP, background: "transparent" };
+  const navBtn = { ...btn, width: 48, height: 48, borderRadius: 14, background: "#fff", boxShadow: "0 1px 3px rgba(20,32,43,.12)", fontSize: 20, color: INK };
+  const noHist = mode === "random" && history.length === 0;
+  const showDots = total <= 12;
+  const seg = (id, label) => (<button onClick={() => setDeckView(id)} style={{ ...btn, padding: "7px 15px", borderRadius: 9, fontSize: 13, fontWeight: 700, background: deckView === id ? INK : "transparent", color: deckView === id ? "#fff" : "#6E7C88" }}>{label}</button>);
+  const modeSeg = (m, label) => (<button onClick={() => setModeTo(m)} style={{ ...btn, padding: "6px 13px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, background: mode === m ? INK : "transparent", color: mode === m ? "#fff" : "#6E7C88" }}>{label}</button>);
+
+  const wrap = { minHeight: "100vh", background: APP_BG, display: "flex", justifyContent: "center", fontFamily: JP, color: INK, WebkitTapHighlightColor: "transparent" };
+  const inner = { width: "100%", maxWidth: 460, padding: "20px 18px 34px", display: "flex", flexDirection: "column" };
+
+  /* ---------------- HOME ---------------- */
+  if (view === "home") {
+    const todayCount = activity[today] || 0;
+    let streak = 0;
+    { const day = new Date(); if (!(activity[dstr(day)] > 0)) day.setDate(day.getDate() - 1); while (activity[dstr(day)] > 0) { streak++; day.setDate(day.getDate() - 1); } }
+    let gc = 0, gw = 0;
+    Object.values(stats).forEach((ds) => Object.values(ds || {}).forEach((e) => { gc += e.c; gw += e.w; }));
+    const gAcc = gc + gw ? gc / (gc + gw) : null;
+
+    const statCell = (label, value, unit, color) => (
+      <div style={{ flex: 1, textAlign: "center", padding: "2px 4px" }}>
+        <div style={{ fontSize: 10.5, letterSpacing: 1.5, color: "#8A98A4", fontWeight: 700 }}>{label}</div>
+        <div style={{ marginTop: 6, display: "flex", alignItems: "baseline", justifyContent: "center", gap: 2 }}>
+          <span style={{ fontFamily: MONO, fontSize: 26, fontWeight: 800, color }}>{value}</span>
+          {unit && <span style={{ fontSize: 12, color: "#8A98A4", fontWeight: 700 }}>{unit}</span>}
+        </div>
+      </div>
+    );
+
+    return (
+      <div style={wrap}>
+        <div style={inner}>
+          <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", marginBottom: 16 }}>
+            <div>
+              <div style={{ fontSize: 11, letterSpacing: 3, color: "#7A8896", fontWeight: 600 }}>MY DECKS</div>
+              <div style={{ fontSize: 26, fontWeight: 800, marginTop: 2 }}>暗記帳</div>
+            </div>
+            <div style={{ fontFamily: MONO, fontSize: 13, color: "#8A98A4" }}>{decks.length} 冊</div>
+          </div>
+
+          {/* global summary */}
+          <div style={{ display: "flex", alignItems: "stretch", background: "#fff", borderRadius: 16, boxShadow: "0 4px 16px rgba(20,32,43,.07)", padding: "16px 8px", marginBottom: 18 }}>
+            {statCell("連続学習", streak, "日", streak > 0 ? FIRE : "#9AA8B4")}
+            <div style={{ width: 1, background: "#EEF1F4" }} />
+            {statCell("今日", todayCount, "問", todayCount > 0 ? INK : "#9AA8B4")}
+            <div style={{ width: 1, background: "#EEF1F4" }} />
+            {statCell("正答率", gAcc == null ? "—" : Math.round(gAcc * 100), gAcc == null ? "" : "%", rateColor(gAcc))}
+          </div>
+
+          {!loaded && <div style={{ textAlign: "center", color: "#9AA8B4", fontSize: 13, padding: "20px 0" }}>読み込み中…</div>}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {decks.map((deck) => {
+              const s = deckStat(deck, stats);
+              return (
+                <button key={deck.id} onClick={() => openDeck(deck.id)} style={{ ...btn, position: "relative", textAlign: "left", background: "#fff", borderRadius: 16, boxShadow: "0 4px 16px rgba(20,32,43,.07)", padding: "16px 18px 16px 22px", overflow: "hidden" }}>
+                  <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 6, background: deck.color }} />
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{deck.title}</div>
+                      <div style={{ fontSize: 12.5, color: "#8A98A4", marginTop: 5, fontFamily: MONO }}>{s.n}問 ・ 最終 {fmtDate(s.last)}</div>
+                      <div style={{ fontSize: 13, color: "#5A6672", marginTop: 8 }}>
+                        {s.att ? (<span>正解 <b style={{ color: INK, fontFamily: MONO }}>{s.c}</b> / {s.att} 回</span>) : (<span style={{ color: "#9AA8B4" }}>まだ学習していません</span>)}
+                      </div>
+                    </div>
+                    <Ring rate={s.rate} size={58} />
+                  </div>
+                </button>
+              );
+            })}
+
+            {loaded && (
+              <button onClick={() => setAddOpen(true)} style={{ ...btn, borderRadius: 16, border: "2px dashed #C4CDD5", padding: "16px", fontSize: 14, fontWeight: 700, color: "#6E7C88", background: "transparent" }}>＋ 新しい暗記帳を追加</button>
+            )}
+          </div>
+        </div>
+
+        {addOpen && (
+          <AddModal addTitle={addTitle} setAddTitle={setAddTitle} addPaste={addPaste} setAddPaste={setAddPaste} parsedCount={parsedCount} onImport={onImport} onClose={closeAdd} />
+        )}
+      </div>
+    );
+  }
+
+  /* ---------------- DECK ---------------- */
+  const deckS = selectedDeck ? deckStat(selectedDeck, stats) : null;
+  const deckRows = selectedDeck ? (() => {
+    const rows = dcards.map((cd) => ({ cd, att: attempts(cd.no), rate: rateOf(cd.no) }));
+    if (sortMode === "rate") rows.sort((a, b) => { const ra = a.rate == null ? 2 : a.rate, rb = b.rate == null ? 2 : b.rate; return ra !== rb ? ra - rb : a.cd.no - b.cd.no; });
+    else rows.sort((a, b) => a.cd.no - b.cd.no);
+    return rows;
+  })() : [];
+  const catAgg = hasCats ? selectedDeck.cats.map((c) => { let cc = 0, ww = 0, ans = 0, tot = 0; dcards.forEach((cd) => { if (cd.cat === c.id) { tot++; const e = smap[cd.no]; if (e && e.c + e.w > 0) { cc += e.c; ww += e.w; ans++; } } }); return { c, r: cc + ww ? cc / (cc + ww) : null, ans, tot }; }) : [];
+
+  return (
+    <div style={wrap}>
+      <div style={inner}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <button onClick={backHome} style={{ ...btn, width: 40, height: 40, borderRadius: 11, background: "#fff", boxShadow: "0 1px 3px rgba(20,32,43,.12)", fontSize: 18, color: INK, flexShrink: 0 }} aria-label="戻る">‹</button>
+          <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 17, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{selectedDeck ? selectedDeck.title : ""}</div></div>
+          <button onClick={() => setConfirmDeleteId(selectedId)} style={{ ...btn, width: 40, height: 40, borderRadius: 11, background: "#fff", boxShadow: "0 1px 3px rgba(20,32,43,.12)", fontSize: 16, color: "#9AA8B4", flexShrink: 0 }} aria-label="削除">🗑</button>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "center", marginBottom: 14 }}>
+          <div style={{ display: "flex", gap: 2, padding: 3, borderRadius: 12, background: "#fff", boxShadow: "0 1px 3px rgba(20,32,43,.12)" }}>{seg("study", "学習")}{seg("stats", "統計")}</div>
+        </div>
+
+        {deckView === "study" && (
+          <>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+              <div style={{ display: "flex", gap: 2, padding: 3, borderRadius: 11, background: "#fff", boxShadow: "0 1px 3px rgba(20,32,43,.12)" }}>{modeSeg("seq", "順番")}{modeSeg("random", "ランダム")}</div>
+              <span style={{ fontSize: 12, color: "#8A98A4", fontWeight: 600, textAlign: "right" }}>{mode === "random" ? "苦手・未回答が出やすい" : "順番に出題"}</span>
+            </div>
+
+            {hasCats && (
+              <div style={{ display: "flex", gap: 7, overflowX: "auto", paddingBottom: 4, marginBottom: 12, WebkitOverflowScrolling: "touch" }}>
+                {[{ id: null, label: "すべて", hex: "#4A5866" }, ...selectedDeck.cats].map((c) => {
+                  const on = activeCat === c.id;
+                  return (<button key={c.id || "all"} onClick={() => setActiveCat(c.id)} style={{ ...btn, flexShrink: 0, padding: "7px 13px", borderRadius: 999, fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", border: `1.5px solid ${on ? c.hex : tint(c.hex, 0.3)}`, background: on ? c.hex : "#fff", color: on ? "#fff" : c.hex }}>{c.label}</button>);
+                })}
+              </div>
+            )}
+
+            <div style={{ perspective: 1600 }}>
+              <div onClick={onCardClick} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={{ position: "relative", height: "min(60vh, 460px)", transformStyle: "preserve-3d", transition: `transform ${dur} cubic-bezier(.4,.15,.2,1)`, transform: flipped ? "rotateY(180deg)" : "rotateY(0deg)", cursor: "pointer" }}>
+                <div style={{ position: "absolute", inset: 0, backfaceVisibility: "hidden", WebkitBackfaceVisibility: "hidden", borderRadius: 20, background: "#fff", border: "1px solid #DCE3E9", boxShadow: "0 10px 30px rgba(20,32,43,.10)", overflow: "hidden", display: "flex", flexDirection: "column" }}>
+                  <div style={{ height: 5, background: accent }} />
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 18px 4px" }}>
+                    {labelOf(card) ? (<span style={{ fontSize: 12, fontWeight: 700, color: accent, background: tint(accent, 0.1), padding: "4px 11px", borderRadius: 999 }}>{labelOf(card)}</span>) : (<span />)}
+                    <span style={{ fontFamily: MONO, fontSize: 13, color: "#8A98A4" }}>No. {String(card.no).padStart(2, "0")}</span>
+                  </div>
+                  <div style={{ flex: 1, overflowY: "auto", display: "flex", alignItems: "center", padding: "8px 22px" }}><div style={{ fontSize: 19, fontWeight: 700, lineHeight: 1.65 }}>{card.q}</div></div>
+                  <div style={{ textAlign: "center", padding: "10px 0 16px", fontSize: 12, color: "#9AA8B4" }}>{attempts(card.no) > 0 ? `これまで 正答率 ${pct(rateOf(card.no))}（${st(card.no).c}/${attempts(card.no)}）・タップで解答` : "タップで解答"}</div>
+                </div>
+                <div style={{ position: "absolute", inset: 0, backfaceVisibility: "hidden", WebkitBackfaceVisibility: "hidden", transform: "rotateY(180deg)", borderRadius: 20, background: "#fff", border: `1px solid ${tint(accent, 0.35)}`, boxShadow: `0 10px 30px ${tint(accent, 0.26)}`, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+                  <div style={{ background: accent, padding: "13px 18px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <span style={{ color: "#fff", fontSize: 15, fontWeight: 800, letterSpacing: 1 }}>解答　No. {String(card.no).padStart(2, "0")}</span>
+                    {labelOf(card) && <span style={{ color: "rgba(255,255,255,.85)", fontSize: 12, fontWeight: 600 }}>{labelOf(card)}</span>}
+                  </div>
+                  <div style={{ flex: 1, overflowY: "auto", padding: "16px 20px", background: tint(accent, 0.05) }}>
+                    <div style={{ fontSize: 13, color: "#5A6672", lineHeight: 1.6, marginBottom: 14, paddingBottom: 12, borderBottom: `1px solid ${tint(accent, 0.15)}` }}>{card.q}</div>
+                    <div style={{ fontSize: 17, lineHeight: 1.8, fontWeight: 500 }}>{card.a}</div>
+                  </div>
+                  <div style={{ padding: "10px 16px 14px", borderTop: `1px solid ${tint(accent, 0.12)}`, background: "#fff" }}>
+                    <div style={{ textAlign: "center", fontSize: 11.5, color: "#8A98A4", marginBottom: 9 }}>{attempts(card.no) > 0 ? `正答率 ${pct(rateOf(card.no))} ・ ◯${st(card.no).c} ✕${st(card.no).w}` : "自己採点してください"}</div>
+                    <div style={{ display: "flex", gap: 10 }}>
+                      <button onClick={(e) => grade(false, e)} style={{ ...btn, flex: 1, padding: "13px 0", borderRadius: 12, fontSize: 15, fontWeight: 800, border: `1.5px solid ${NG}`, background: tint(NG, 0.06), color: NG }}>✕ 忘れた</button>
+                      <button onClick={(e) => grade(true, e)} style={{ ...btn, flex: 1, padding: "13px 0", borderRadius: 12, fontSize: 15, fontWeight: 800, border: `1.5px solid ${OK}`, background: tint(OK, 0.06), color: OK }}>◯ 覚えた</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 18 }}>
+              <button onClick={() => go(-1)} disabled={noHist} style={{ ...navBtn, opacity: noHist ? 0.4 : 1, cursor: noHist ? "default" : "pointer" }} aria-label="前へ">◀</button>
+              {mode === "random" ? (<div style={{ fontFamily: MONO, fontSize: 15, letterSpacing: 1, color: "#4A5866" }}>出題 <span style={{ fontWeight: 700, color: INK }}>{history.length + 1}</span> 問目</div>) : (<div style={{ fontFamily: MONO, fontSize: 16, letterSpacing: 1, color: "#4A5866" }}><span style={{ fontWeight: 700, color: INK }}>{String(cur + 1).padStart(2, "0")}</span> / {String(total).padStart(2, "0")}</div>)}
+              <button onClick={() => go(1)} style={navBtn} aria-label="次へ">▶</button>
+            </div>
+
+            {mode === "random" ? null : showDots ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 16 }}>
+                {order.map((ci, i) => { const s = smap[dcards[ci].no]; const isCur = i === cur; const col = !s || s.c + s.w === 0 ? "#C4CDD5" : s.last === 1 ? OK : NG; return <button key={ci} onClick={() => jump(i)} aria-label={`カード${i + 1}`} style={{ ...btn, width: isCur ? 26 : 10, height: 10, borderRadius: 999, background: isCur ? INK : col, transition: "all .25s ease" }} />; })}
+              </div>
+            ) : (
+              <div style={{ marginTop: 16, height: 6, borderRadius: 999, background: "#D3DBE1", overflow: "hidden" }}><div style={{ height: "100%", width: `${((cur + 1) / total) * 100}%`, background: accent, borderRadius: 999, transition: "width .25s ease" }} /></div>
+            )}
+
+            <div style={{ textAlign: "center", marginTop: 16, fontSize: 13, color: "#6E7C88" }}>解答済 <span style={{ fontFamily: MONO, fontWeight: 700, color: INK }}>{deckRows.filter((r) => r.att > 0).length}</span> / {total} ・ 正答率 <span style={{ fontFamily: MONO, fontWeight: 700, color: rateColor(deckS ? deckS.rate : null) }}>{deckS && deckS.att ? Math.round(deckS.rate * 100) + "%" : "—"}</span></div>
+          </>
+        )}
+
+        {deckView === "stats" && deckS && (
+          <div>
+            <div style={{ background: "#fff", borderRadius: 18, padding: "20px", boxShadow: "0 4px 16px rgba(20,32,43,.07)", marginBottom: 16 }}>
+              <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
+                <div>
+                  <div style={{ fontSize: 12, color: "#7A8896", fontWeight: 600, letterSpacing: 1 }}>総合正答率</div>
+                  <div style={{ fontSize: 48, fontWeight: 800, lineHeight: 1.05, marginTop: 4, color: rateColor(deckS.rate), fontFamily: MONO }}>{deckS.att ? Math.round(deckS.rate * 100) + "%" : "—"}</div>
+                </div>
+                <div style={{ textAlign: "right", fontSize: 13, color: "#5A6672", lineHeight: 1.9 }}>
+                  <div>正解 <b style={{ color: INK }}>{deckS.c}</b> / {deckS.att} 回</div>
+                  <div>解答済 <b style={{ color: INK }}>{deckRows.filter((r) => r.att > 0).length}</b> / {deckS.n} 問</div>
+                  <div>最終学習 <b style={{ color: INK }}>{fmtDate(deckS.last)}</b></div>
+                </div>
+              </div>
+            </div>
+
+            {hasCats && (
+              <>
+                <div style={{ fontSize: 13, fontWeight: 800, color: "#4A5866", margin: "4px 2px 10px" }}>分野別</div>
+                <div style={{ background: "#fff", borderRadius: 16, padding: "6px 16px", boxShadow: "0 4px 16px rgba(20,32,43,.07)", marginBottom: 18 }}>
+                  {catAgg.map((b, idx) => (
+                    <div key={b.c.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 0", borderTop: idx ? "1px solid #EEF1F4" : "none" }}>
+                      <div style={{ width: 82, flexShrink: 0, fontSize: 12.5, fontWeight: 700, color: b.c.hex }}>{b.c.label}</div>
+                      <div style={{ flex: 1, height: 8, borderRadius: 999, background: "#EDF0F3", overflow: "hidden" }}><div style={{ height: "100%", width: `${(b.r || 0) * 100}%`, background: b.c.hex, borderRadius: 999 }} /></div>
+                      <div style={{ width: 66, flexShrink: 0, textAlign: "right", fontFamily: MONO, fontSize: 12.5 }}><span style={{ fontWeight: 700, color: b.r == null ? "#9AA8B4" : INK }}>{b.r == null ? "—" : Math.round(b.r * 100) + "%"}</span><span style={{ color: "#9AA8B4" }}> {b.ans}/{b.tot}</span></div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "4px 2px 10px" }}>
+              <span style={{ fontSize: 13, fontWeight: 800, color: "#4A5866" }}>問題別 正答率</span>
+              <div style={{ display: "flex", gap: 2, padding: 3, borderRadius: 10, background: "#fff", boxShadow: "0 1px 3px rgba(20,32,43,.1)" }}>
+                <button onClick={() => setSortMode("num")} style={{ ...btn, padding: "5px 11px", borderRadius: 7, fontSize: 12, fontWeight: 700, background: sortMode === "num" ? INK : "transparent", color: sortMode === "num" ? "#fff" : "#6E7C88" }}>番号順</button>
+                <button onClick={() => setSortMode("rate")} style={{ ...btn, padding: "5px 11px", borderRadius: 7, fontSize: 12, fontWeight: 700, background: sortMode === "rate" ? INK : "transparent", color: sortMode === "rate" ? "#fff" : "#6E7C88" }}>苦手順</button>
+              </div>
+            </div>
+            <div style={{ background: "#fff", borderRadius: 16, overflow: "hidden", boxShadow: "0 4px 16px rgba(20,32,43,.07)" }}>
+              {deckRows.map(({ cd, att, rate }, idx) => {
+                const col = colorOf(cd);
+                return (
+                  <button key={cd.no} onClick={() => jumpToCard(cd.no)} style={{ ...btn, width: "100%", textAlign: "left", display: "flex", alignItems: "center", gap: 11, padding: "11px 14px", borderTop: idx ? "1px solid #F0F3F5" : "none" }}>
+                    <span style={{ flexShrink: 0, fontFamily: MONO, fontSize: 12, fontWeight: 700, color: "#fff", background: col, borderRadius: 7, padding: "3px 6px", minWidth: 30, textAlign: "center" }}>{String(cd.no).padStart(2, "0")}</span>
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: INK, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{cd.q}</span>
+                    <span style={{ flexShrink: 0, textAlign: "right", minWidth: 58 }}><span style={{ fontFamily: MONO, fontSize: 14, fontWeight: 800, color: rateColor(rate) }}>{rate == null ? "—" : Math.round(rate * 100) + "%"}</span><span style={{ display: "block", fontFamily: MONO, fontSize: 11, color: "#9AA8B4" }}>{att ? `${st(cd.no).c}/${att}` : "未"}</span></span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
+              {confirmReset ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}><span style={{ fontSize: 13, color: "#6E7C88" }}>この暗記帳の記録を消しますか？</span><button onClick={resetDeck} style={{ ...btn, fontSize: 13, fontWeight: 700, color: NG, textDecoration: "underline" }}>はい</button><button onClick={() => setConfirmReset(false)} style={{ ...btn, fontSize: 13, color: "#6E7C88", textDecoration: "underline" }}>いいえ</button></div>
+              ) : (
+                <button onClick={() => setConfirmReset(true)} disabled={!deckS.att} style={{ ...btn, fontSize: 13, color: !deckS.att ? "#B4BEC6" : "#6E7C88", textDecoration: "underline", cursor: !deckS.att ? "default" : "pointer" }}>記録をリセット</button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {confirmDeleteId && (
+        <div onClick={() => setConfirmDeleteId(null)} style={{ position: "fixed", inset: 0, background: "rgba(16,24,32,.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, zIndex: 50 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 18, padding: "22px 22px 18px", maxWidth: 340, width: "100%", boxShadow: "0 20px 50px rgba(0,0,0,.3)" }}>
+            <div style={{ fontSize: 16, fontWeight: 800, marginBottom: 8 }}>暗記帳を削除</div>
+            <div style={{ fontSize: 13.5, color: "#5A6672", lineHeight: 1.6, marginBottom: 18 }}>「{(decks.find((d) => d.id === confirmDeleteId) || {}).title}」と、その学習記録を削除します。元に戻せません。</div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => setConfirmDeleteId(null)} style={{ ...btn, flex: 1, padding: "11px 0", borderRadius: 11, fontSize: 14, fontWeight: 700, background: "#EEF1F4", color: "#4A5866" }}>キャンセル</button>
+              <button onClick={() => deleteDeck(confirmDeleteId)} style={{ ...btn, flex: 1, padding: "11px 0", borderRadius: 11, fontSize: 14, fontWeight: 700, background: NG, color: "#fff" }}>削除する</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Add-deck modal (import only) ---------- */
+function AddModal(props) {
+  const { addTitle, setAddTitle, addPaste, setAddPaste, parsedCount, onImport, onClose } = props;
+  const btn = { border: "none", cursor: "pointer", fontFamily: JP, background: "transparent" };
+  const input = { width: "100%", boxSizing: "border-box", fontFamily: JP, fontSize: 15, color: INK, border: "1.5px solid #DCE3E9", borderRadius: 11, padding: "11px 13px", outline: "none", background: "#fff" };
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(16,24,32,.45)", display: "flex", alignItems: "flex-end", justifyContent: "center", zIndex: 50 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderTopLeftRadius: 22, borderTopRightRadius: 22, width: "100%", maxWidth: 460, maxHeight: "88vh", overflowY: "auto", padding: "18px 20px 26px", boxShadow: "0 -10px 40px rgba(0,0,0,.25)" }}>
+        <div style={{ width: 40, height: 5, borderRadius: 999, background: "#D3DBE1", margin: "0 auto 16px" }} />
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ fontSize: 18, fontWeight: 800 }}>暗記帳を追加</div>
+          <button onClick={onClose} style={{ ...btn, fontSize: 20, color: "#9AA8B4" }} aria-label="閉じる">✕</button>
+        </div>
+
+        <div style={{ fontSize: 12, fontWeight: 700, color: "#6E7C88", marginBottom: 6 }}>タイトル（任意）</div>
+        <input value={addTitle} onChange={(e) => setAddTitle(e.target.value)} placeholder="例：血液学 白血球" style={{ ...input, marginBottom: 16 }} />
+
+        <div style={{ fontSize: 12, fontWeight: 700, color: "#6E7C88", marginBottom: 6 }}>内容を貼り付け</div>
+        <div style={{ fontSize: 11.5, color: "#8A98A4", marginBottom: 8, lineHeight: 1.6 }}>
+          Claudeに作ってもらったJSONをそのまま貼り付け。<br />
+          手入力する場合は 1行に「問題｜答え」（｜・タブ・：区切り）。
+        </div>
+        <textarea value={addPaste} onChange={(e) => setAddPaste(e.target.value)} placeholder={'[{"q":"赤血球の寿命は？","a":"約120日"},{"q":"血小板の働きは？","a":"止血"}]\n\nまたは\n赤血球の寿命は？｜約120日'} rows={8} style={{ ...input, resize: "vertical", fontSize: 13.5, marginBottom: 10 }} />
+        <div style={{ fontSize: 12.5, color: "#6E7C88", marginBottom: 14, fontFamily: MONO }}>{parsedCount} 問 認識</div>
+
+        <button onClick={onImport} disabled={parsedCount === 0} style={{ ...btn, width: "100%", padding: "14px 0", borderRadius: 12, fontSize: 15, fontWeight: 800, background: parsedCount === 0 ? "#C4CDD5" : INK, color: "#fff", cursor: parsedCount === 0 ? "default" : "pointer" }}>追加する</button>
+      </div>
+    </div>
+  );
+}
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
+}
+</script>
+</body>
+</html>
